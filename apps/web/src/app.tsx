@@ -5,7 +5,7 @@
  * que escapa HTML (B14).
  */
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { MENTALITIES, MENTALITY_HINTS, type Mentality, type Tactics } from '@sm/core';
+import { MENTALITIES, MENTALITY_HINTS, type Mentality, type PressConference, type Tactics } from '@sm/core';
 import { LiveMatch } from './match.tsx';
 import type { LiveMatchView, ClubOption, Command, CompetitionView, FixtureView, MarketPlayer, PlayerView, Reply, View, YouthView } from './protocol.ts';
 
@@ -200,6 +200,7 @@ function Dashboard({ view, busy, send }: { view: View; busy: boolean; send: (c: 
         <p class="muted">{view.standing ? `${view.standing.competition} • ${view.standing.pos}º lugar • ${view.standing.points} pts` : 'Pré-temporada'}</p>
       </div>
       <div class="grid">
+        {view.press.pending && <PressCard c={view.press.pending} busy={busy} send={send} />}
         <section class="card next">
           <h3>{view.next?.today ? 'Hoje tem jogo' : 'Próximo jogo'}</h3>
           {view.next ? (
@@ -216,6 +217,7 @@ function Dashboard({ view, busy, send }: { view: View; busy: boolean; send: (c: 
           ) : (
             <p class="muted">Sem jogos marcados.</p>
           )}
+          {view.press.promise && view.next?.today && <p class="promise small">🎤 Você prometeu <b>{view.press.promise}</b> neste jogo.</p>}
           {view.next?.today && (
             <div class="row">
               <button class="primary" disabled={busy} onClick={() => send({ type: 'matchStart' })}>▶ Jogar ao vivo</button>
@@ -266,6 +268,49 @@ function Dashboard({ view, busy, send }: { view: View; busy: boolean; send: (c: 
         </section>
       </div>
     </>
+  );
+}
+
+/** Coletiva: as perguntas em sequência; cada resposta vale na hora. */
+function PressCard({ c, busy, send }: { c: PressConference; busy: boolean; send: (c: Command) => void }) {
+  const current = c.questions.find((q) => !c.answered[q.id]);
+  return (
+    <section class="card span2 press" aria-live="polite">
+      <div class="press-head">
+        <span class="press-mic" aria-hidden="true">🎤</span>
+        <div>
+          <h3>Coletiva de imprensa {c.kind === 'pre' ? 'antes do jogo' : 'depois do jogo'}</h3>
+          <p class="small muted">{c.headline}</p>
+        </div>
+      </div>
+      {c.questions.map((q, i) => {
+        const chosen = q.answers.find((a) => a.id === c.answered[q.id]);
+        if (!chosen && q !== current) return null;
+        return (
+          <div key={q.id} class="press-q">
+            <p class="tiny muted">Pergunta {i + 1} de {c.questions.length} • {q.reporter}</p>
+            <p class="press-text">“{q.text}”</p>
+            {chosen ? (
+              <p class="press-said small">Você: “{chosen.text}”</p>
+            ) : (
+              <div class="press-answers">
+                {q.answers.map((a) => (
+                  <button key={a.id} disabled={busy} onClick={() => send({ type: 'pressAnswer', question: q.id, answer: a.id })}>
+                    <span class={`tone tone-${a.tone}`}>{a.tone}</span>
+                    <span>{a.text}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      <div class="row">
+        <button class="ghost" disabled={busy} onClick={() => send({ type: 'pressSkip' })}>
+          {Object.keys(c.answered).length ? 'Encerrar coletiva' : 'Não falar com a imprensa'}
+        </button>
+      </div>
+    </section>
   );
 }
 

@@ -65,6 +65,19 @@ import {
   type ScoutRegion,
   DEFAULT_TACTICS,
   simulateMatch,
+  addMood,
+  createPress,
+  decayMood,
+  describeEffect,
+  postMatchConference,
+  preMatchConference,
+  promiseEffect,
+  promiseKept,
+  wantsPostMatch,
+  wantsPreMatch,
+  type PressConference,
+  type PressEffect,
+  type PressState,
   clockMinute,
   type MatchChange,
   type MatchInput,
@@ -232,8 +245,133 @@ export class Game {
       onEvent: this.onEvent,
       ...(opts.stopAtUserMatch ? { pauseOn: involves(this.state.userClubId) } : {}),
     });
+    // Coletiva depois do jogo vale só para aquele dia; antes do jogo, no dia dele.
+    const pend = this.press.pending;
+    if (pend && pend.kind === 'post' && pend.date < this.date) this.press.pending = null;
+    if (r.pausedAt) this.maybePreMatchPress(r.pausedAt);
     capNews(this.state);
     return r;
+  }
+
+  /** Coletivas de imprensa da carreira (criadas na primeira vez que são usadas). */
+  get press(): PressState {
+    return (this.state.press ??= createPress());
+  }
+
+  /** Mata-mata, final ou confronto entre grandes. */
+  private bigMatch(f: Fixture): boolean {
+    const comp = this.state.calendar.competitions[f.competitionId];
+    const a = this.reps.get(f.home) ?? 60;
+    const b = this.reps.get(f.away) ?? 60;
+    // Mata-mata: decisões e confrontos parelhos (a 1ª fase contra time pequeno não conta).
+    if (comp && comp.format !== 'league' && !f.group) return /Final|Semi/.test(f.roundName) || Math.abs(a - b) <= 5;
+    // Liga: confronto direto entre dois do G-4, passadas 5 rodadas.
+    if (comp?.format !== 'league') return false;
+    const table = sortTable(comp.table);
+    const top = table.slice(0, 4).map((r) => r.clubId);
+    return (table[0]?.played ?? 0) >= 5 && top.includes(f.home) && top.includes(f.away);
+  }
+
+  private clubName(id: string): string {
+    return this.db.clubs.find((c) => c.id === id)?.name ?? id;
+  }
+
+  private maybePreMatchPress(fixtureId: string): void {
+    const press = this.press;
+    if (press.done.pre === fixtureId) return;
+    const f = this.state.calendar.fixtures[fixtureId];
+    if (!f || f.result) return;
+    press.done.pre = fixtureId;
+    const user = this.state.userClubId;
+    const home = f.home === user;
+    const opp = home ? f.away : f.home;
+    const xi = new Set(this.state.lineup.xi.map((x) => x.playerId).filter(Boolean));
+    const star = this.squad().filter((p) => xi.has(p.id)).sort((a, b) => b.ovr - a.ovr || a.id.localeCompare(b.id))[0];
+    const comp = this.state.calendar.competitions[f.competitionId];
+    const ctx = {
+      fixtureId,
+      date: this.date,
+      opponent: this.clubName(opp),
+      repDiff: (this.reps.get(opp) ?? 60) - this.club().rep,
+      home,
+      big: this.bigMatch(f),
+      recent: this.state.board.recent,
+      star: star ? { id: star.id, name: star.name } : null,
+      competition: comp?.name ?? '',
+      round: f.roundName,
+    };
+    const rng = createRng(this.state.seed).derive(`press:pre:${fixtureId}`);
+    if (!wantsPreMatch(ctx, rng)) return;
+    press.pending = preMatchConference(ctx, rng);
+  }
+
+  /** Depois do jogo ao vivo (ou simulado pelo motor): coletiva se o jogo rendeu assunto. */
+  private maybePostMatchPress(fixtureId: string, timeline: MatchTimeline, promise: { kind: PressEffect['promise'] & string; kept: boolean } | null): void {
+    const press = this.press;
+    if (press.done.post === fixtureId) return;
+    press.done.post = fixtureId;
+    const f = this.state.calendar.fixtures[fixtureId]!;
+    const home = f.home === this.state.userClubId;
+    const mine = new Set(this.squad().map((p) => p.id));
+    const rated = Object.entries(timeline.ratings).filter(([id]) => mine.has(id)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const best = rated[0];
+    const worst = rated[rated.length - 1];
+    const ctx = {
+      fixtureId,
+      date: this.date,
+      opponent: this.clubName(home ? f.away : f.home),
+      goalsFor: home ? timeline.score.home : timeline.score.away,
+      goalsAgainst: home ? timeline.score.away : timeline.score.home,
+      big: this.bigMatch(f),
+      hero: best && best[1] >= 7.8 ? { id: best[0], name: this.playerName(best[0]), rating: best[1] } : null,
+      flop: worst && worst[1] <= 5.2 ? { id: worst[0], name: this.playerName(worst[0]), rating: worst[1] } : null,
+      promise,
+    };
+    const rng = createRng(this.state.seed).derive(`press:post:${fixtureId}`);
+    press.pending = wantsPostMatch(ctx, rng) ? postMatchConference(ctx, rng) : null;
+  }
+
+  /** Responde uma pergunta da coletiva pendente. Devolve o resumo do efeito. */
+  answerPress(questionId: string, answerId: string): { ok: true; summary: string; finished: boolean } | { ok: false } {
+    const press = this.press;
+    const c = press.pending;
+    const q = c?.questions.find((x) => x.id === questionId);
+    const a = q?.answers.find((x) => x.id === answerId);
+    if (!c || !q || !a || c.answered[q.id]) return { ok: false };
+    c.answered[q.id] = a.id;
+    this.applyPress(a.effect, q.playerId, c);
+    const finished = c.questions.every((x) => c.answered[x.id]);
+    if (finished) {
+      press.pending = null;
+      press.answeredCount++;
+    }
+    return { ok: true, summary: describeEffect(a.effect, q.playerId ? this.playerName(q.playerId) : undefined), finished };
+  }
+
+  /** Encerra a coletiva. Sair sem responder nada irrita um pouco a torcida. */
+  skipPress(): void {
+    const c = this.press.pending;
+    if (!c) return;
+    if (!Object.keys(c.answered).length) {
+      this.applyPress({ fans: -2 }, undefined, c);
+      this.news(this.date, '🎤 Técnico não fala com a imprensa', 'A ausência na coletiva repercutiu mal entre os torcedores.');
+    }
+    this.press.pending = null;
+  }
+
+  private applyPress(e: PressEffect, playerId: string | undefined, c: PressConference): void {
+    const press = this.press;
+    if (e.squad) for (const p of this.squad()) this.state.players[p.id]!.morale = clamp(this.state.players[p.id]!.morale + e.squad, 30, 99);
+    if (e.player && playerId && this.state.players[playerId]) this.state.players[playerId]!.morale = clamp(this.state.players[playerId]!.morale + e.player, 30, 99);
+    if (e.squad || e.player) this.changed();
+    press.mood = addMood(press.mood, e);
+    if (e.promise && c.kind === 'pre') press.promise = { fixtureId: c.fixtureId, kind: e.promise };
+    this.refreshConfidence();
+  }
+
+  private refreshConfidence(): void {
+    const b = this.state.board;
+    updateConfidence(b, objectivesScore(b.objectives, this.objectiveStatuses()), this.state.finance.balance, this.club().rep, this.press.mood);
   }
 
   /** Registra o resultado do jogo do usuário disputado ao vivo. */
@@ -243,13 +381,13 @@ export class Game {
 
   /** Táticas do usuário (mentalidade, pressão, linha, ritmo). */
   get tactics(): Tactics {
-    return (this.state as { tactics?: Tactics }).tactics ?? DEFAULT_TACTICS;
+    return this.state.tactics ?? DEFAULT_TACTICS;
   }
 
   setTactics(t: Partial<Tactics>): void {
     const next = { ...this.tactics, ...t };
     const pct = (v: number) => Math.round(Math.max(0, Math.min(100, Number.isFinite(v) ? v : 50)));
-    (this.state as { tactics?: Tactics }).tactics = {
+    this.state.tactics = {
       mentality: Math.max(-2, Math.min(2, Math.round(next.mentality) || 0)) as Tactics['mentality'],
       pressing: pct(next.pressing),
       line: pct(next.line),
@@ -313,7 +451,12 @@ export class Game {
     const goals = timeline.events
       .filter((e) => e.type === 'goal')
       .map((e): GoalRecord => [e.side === 'home' ? 0 : 1, clockMinute(e.t, timeline.secondHalfStart), e.player ?? '', e.other ?? null]);
+    const promise = this.press.promise?.fixtureId === fixtureId ? this.press.promise : null;
     const events = this.playUserMatch(fixtureId, { ...timeline.score, goals });
+    const f = this.state.calendar.fixtures[fixtureId]!;
+    const mine = f.home === this.state.userClubId ? 'home' : 'away';
+    const kept = promise ? promiseKept(promise.kind, timeline.score[mine], timeline.score[mine === 'home' ? 'away' : 'home'], this.matchInput(fixtureId)[mine].tactics.mentality) : false;
+    this.maybePostMatchPress(fixtureId, timeline, promise ? { kind: promise.kind, kept } : null);
     // O resto do dia (os outros jogos da rodada) sai na hora: é o que a rodada ao vivo mostrou.
     return { timeline, events: [...events, ...this.advance(this.date, { stopAtUserMatch: true }).events] };
   }
@@ -752,12 +895,23 @@ export class Game {
     const name = (id: string) => this.db.clubs.find((c) => c.id === id)?.name ?? id;
     const label = outcome === 'win' ? '✅ Vitória' : outcome === 'loss' ? '❌ Derrota' : '➖ Empate';
     this.news(this.state.calendar.date, `${label}: ${name(f.home)} ${r.home} x ${r.away} ${name(f.away)}`, scorers.length ? `Nossos gols: ${scorers.join(', ')}.` : '');
-    updateConfidence(this.state.board, objectivesScore(this.state.board.objectives, this.objectiveStatuses()), this.state.finance.balance, this.club().rep);
+    // Imprensa: o que foi dito pesa menos a cada jogo; promessa deste jogo é cobrada agora.
+    const press = this.press;
+    press.mood = decayMood(press.mood);
+    if (press.pending?.fixtureId === f.id) press.pending = null;
+    if (press.promise?.fixtureId === f.id) {
+      const kept = promiseKept(press.promise.kind, mine, theirs, this.tactics.mentality);
+      press.mood = addMood(press.mood, promiseEffect(press.promise.kind, kept));
+      const what = press.promise.kind === 'win' ? 'vencer' : press.promise.kind === 'unbeaten' ? 'não perder' : 'jogar no ataque';
+      this.news(this.state.calendar.date, kept ? '🎤 Promessa cumprida' : '🎤 Promessa não cumprida', kept ? `O técnico prometeu ${what} e cumpriu. A torcida aprovou.` : `O técnico prometeu ${what}. A cobrança veio forte.`);
+      press.promise = null;
+    } else if (press.promise && this.state.calendar.fixtures[press.promise.fixtureId]?.result) press.promise = null;
+    updateConfidence(this.state.board, objectivesScore(this.state.board.objectives, this.objectiveStatuses()), this.state.finance.balance, this.club().rep, this.press.mood);
   }
 
   private boardMonth(date: IsoDate): void {
     const b = this.state.board;
-    updateConfidence(b, objectivesScore(b.objectives, this.objectiveStatuses()), this.state.finance.balance, this.club().rep);
+    updateConfidence(b, objectivesScore(b.objectives, this.objectiveStatuses()), this.state.finance.balance, this.club().rep, this.press.mood);
     if (b.clubConfidence < 35) this.news(date, '⚠️ Diretoria preocupada', `A confiança da diretoria está em ${b.clubConfidence}%.`);
     b.jobOffers = b.jobOffers.filter((o) => o.expires >= date || b.sacked);
   }
@@ -769,7 +923,7 @@ export class Game {
     const comp = s.calendar.competitions[competitionId]!;
     const statuses = this.objectiveStatuses();
     const score = objectivesScore(b.objectives, statuses);
-    updateConfidence(b, score, s.finance.balance, this.club().rep);
+    updateConfidence(b, score, s.finance.balance, this.club().rep, this.press.mood);
     const position = sortTable(comp.table).findIndex((r) => r.clubId === s.userClubId) + 1;
     b.history.push({ season: comp.seasonKey, clubId: s.userClubId, position, score });
     b.rating = clamp(Math.round((b.rating + (score - 60) / 100) * 100) / 100, 1, 10);
@@ -812,6 +966,8 @@ export class Game {
     b.fanConfidence = 70;
     b.recent = [];
     this.news(this.date, `Novo clube: ${club.name}`, `${s.manager} assume o ${club.name}.`);
+    // Clube novo, imprensa nova: promessas e humor ficam para trás.
+    s.press = createPress();
     return { ok: true };
   }
 

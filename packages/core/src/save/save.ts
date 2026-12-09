@@ -16,6 +16,8 @@ import type { PlayerAttributes, Position } from '../squad/positions.ts';
 import type { Lineup } from '../squad/lineup.ts';
 import { createMarket, type MarketState } from '../market/market.ts';
 import { createBoard, type BoardState } from '../board/board.ts';
+import type { PressState } from '../press/press.ts';
+import type { Tactics } from '../match/engine.ts';
 
 export const SCHEMA_VERSION = 3;
 export const SAVE_FORMAT = 'soccer-manager-save';
@@ -60,6 +62,10 @@ export interface CareerState {
   news: NewsItem[];
   market: MarketState;
   board: BoardState;
+  /** Coletivas de imprensa (opcional: saves antigos começam sem). */
+  press?: PressState;
+  /** Tática do usuário (opcional: saves antigos usam a padrão). */
+  tactics?: Tactics;
 }
 
 export interface SaveEnvelope {

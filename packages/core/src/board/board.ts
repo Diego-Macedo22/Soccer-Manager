@@ -125,14 +125,14 @@ export function recordOutcome(b: BoardState, outcome: MatchOutcome, oppRep: numb
   b.recent = [...b.recent, outcome].slice(-8);
 }
 
-/** Recalcula as confianças (diretoria e torcida). */
-export function updateConfidence(b: BoardState, objScore: number, balance: number, clubRep: number): void {
+/** Recalcula as confianças (diretoria e torcida). `mood` = ajuste do que o técnico disse à imprensa. */
+export function updateConfidence(b: BoardState, objScore: number, balance: number, clubRep: number, mood: { board: number; fans: number } = { board: 0, fans: 0 }): void {
   const r = b.recent;
   const results = r.length ? r.reduce((t, x) => t + (x === 'win' ? 100 : x === 'draw' ? 58 : 22), 0) / r.length : 100;
-  b.clubConfidence = clamp(Math.round(objScore * 0.45 + results * 0.4 + (balance >= 0 ? 100 : 20) * 0.15), 0, 100);
+  b.clubConfidence = clamp(Math.round(objScore * 0.45 + results * 0.4 + (balance >= 0 ? 100 : 20) * 0.15 + mood.board), 0, 100);
   const demanding = clamp((clubRep - 65) / 30, 0, 1);
   const fans = r.length ? r.reduce((t, x) => t + (x === 'win' ? 100 : x === 'draw' ? 60 - 10 * demanding : 28 - 16 * demanding), 0) / r.length : 100;
-  b.fanConfidence = clamp(Math.round(fans), 0, 100);
+  b.fanConfidence = clamp(Math.round(fans + mood.fans), 0, 100);
 }
 
 /** Nota mínima que um clube exige do técnico (v0.5). */

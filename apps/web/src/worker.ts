@@ -197,6 +197,11 @@ function buildView(g: Game): View {
     lineup: { formation: s.lineup.formation, xi: s.lineup.xi.map((x) => ({ pos: x.pos, x: x.x, y: x.y, playerId: x.playerId })), bench: s.lineup.bench, reserves: s.lineup.reserves },
     formations: Object.keys(FORMATIONS),
     tactics: g.tactics,
+    press: {
+      pending: g.press.pending,
+      promise: g.press.promise ? ({ win: 'vencer', unbeaten: 'não perder', attack: 'jogar no ataque' } as const)[g.press.promise.kind] : null,
+      mood: g.press.mood,
+    },
     competitions: comps.slice(0, 12).map((c) => ({
       id: c.id,
       name: `${c.name} ${c.seasonKey}`,
@@ -301,6 +306,15 @@ async function handle(cmd: Command): Promise<Reply> {
     case 'auto':
       g.autoPick();
       toast = 'Escalação automática aplicada.';
+      break;
+    case 'pressAnswer': {
+      const r = g.answerPress(cmd.question, cmd.answer);
+      toast = r.ok ? (r.finished ? `${r.summary}. Coletiva encerrada.` : r.summary) : 'Pergunta já respondida.';
+      break;
+    }
+    case 'pressSkip':
+      g.skipPress();
+      toast = 'Coletiva encerrada.';
       break;
     case 'tactics':
       g.setTactics(cmd.tactics);
