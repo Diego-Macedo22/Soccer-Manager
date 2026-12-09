@@ -96,7 +96,7 @@ describe('lesões em campo', () => {
       for (const e of tl.events.filter((x) => x.type === 'injury')) {
         injuries++;
         assert.ok(!tl.final[e.side].includes(e.player!), 'lesionado não termina em campo');
-        assert.ok(!positionsAt(input, tl, tl.duration - 1).players.some((p) => p.id === e.player), 'nem no visualizador');
+        assert.ok(!positionsAt(input, tl, tl.duration).players.some((p) => p.id === e.player), 'nem no visualizador (no apito final)');
       }
       for (const s of ['home', 'away'] as const) assert.ok(tl.events.filter((e) => e.type === 'sub' && e.side === s).length <= MAX_SUBS);
     }

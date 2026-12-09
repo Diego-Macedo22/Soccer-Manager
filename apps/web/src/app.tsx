@@ -5,6 +5,7 @@
  * que escapa HTML (B14).
  */
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { MENTALITIES, MENTALITY_HINTS, type Mentality, type Tactics } from '@sm/core';
 import { LiveMatch } from './match.tsx';
 import type { LiveMatchView, ClubOption, Command, CompetitionView, FixtureView, MarketPlayer, PlayerView, Reply, View, YouthView } from './protocol.ts';
 
@@ -328,6 +329,7 @@ function Squad({ view, busy, send }: { view: View; busy: boolean; send: (c: Comm
             })}
           </div>
         </section>
+        <TacticsCard tactics={view.tactics} busy={busy} send={send} />
         <section class="card">
           <h3>Banco ({view.lineup.bench.length})</h3>
           <div class="chips">{view.lineup.bench.map(chip)}</div>
@@ -340,6 +342,38 @@ function Squad({ view, busy, send }: { view: View; busy: boolean; send: (c: Comm
         </section>
       </div>
     </>
+  );
+}
+
+const TACTIC_SLIDERS: [Exclude<keyof Tactics, 'mentality'>, string, string, string][] = [
+  ['pressing', 'Pressão', 'Espera o adversário', 'Pressão no campo todo'],
+  ['line', 'Linha defensiva', 'Recuada', 'Adiantada'],
+  ['tempo', 'Ritmo', 'Posse paciente', 'Jogo direto'],
+];
+
+/** Tática antes do jogo: vale desde o apito inicial e pode ser mudada ao vivo. */
+function TacticsCard({ tactics, busy, send }: { tactics: Tactics; busy: boolean; send: (c: Command) => void }) {
+  return (
+    <section class="card tactics">
+      <h3>Tática</h3>
+      <div class="metric-label">Mentalidade</div>
+      <div class="seg" role="radiogroup" aria-label="Mentalidade">
+        {([-2, -1, 0, 1, 2] as Mentality[]).map((m) => (
+          <button key={m} role="radio" aria-checked={tactics.mentality === m} class={`m${m + 2} ${tactics.mentality === m ? 'active' : ''}`} disabled={busy} onClick={() => tactics.mentality !== m && send({ type: 'tactics', tactics: { mentality: m } })}>
+            {MENTALITIES[m].replace(/^Ultra/, 'Ultra\u00AD')}
+          </button>
+        ))}
+      </div>
+      <p class="small muted">{MENTALITY_HINTS[tactics.mentality]}</p>
+      {TACTIC_SLIDERS.map(([key, label, lo, hi]) => (
+        <label key={key} class="slider">
+          <span class="metric-label">{label} <b>{tactics[key]}</b></span>
+          <input type="range" min={0} max={100} step={5} value={tactics[key]} disabled={busy} aria-label={label} onChange={(e) => send({ type: 'tactics', tactics: { [key]: +(e.target as HTMLInputElement).value } })} />
+          <span class="tiny muted ends"><span>{lo}</span><span>{hi}</span></span>
+        </label>
+      ))}
+      <p class="tiny muted">Pressão e mentalidade ofensiva cansam mais o time. Durante o jogo, a mentalidade pode ser trocada a qualquer momento.</p>
+    </section>
   );
 }
 

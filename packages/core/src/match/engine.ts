@@ -13,7 +13,7 @@ import { createRng, type Rng } from '../rng.ts';
 import { FORMATIONS } from '../squad/formations.ts';
 import type { PlayerAttributes, Position } from '../squad/positions.ts';
 
-export const MATCH_VERSION = 2;
+export const MATCH_VERSION = 3;
 export const PITCH = { w: 105, h: 68 } as const;
 export const MAX_SUBS = 5;
 /** Janelas de substituição fora do intervalo (regra IFAB desde 2022). */
@@ -36,6 +36,38 @@ export interface Tactics {
 }
 
 export const DEFAULT_TACTICS: Tactics = { mentality: 0, pressing: 55, line: 50, tempo: 55 };
+
+/** O que cada mentalidade faz em campo (texto da tela de tática). */
+export const MENTALITY_HINTS: Record<Mentality, string> = {
+  [-2]: 'Todos atrás da linha da bola: sofre poucas chances boas, mas quase não ataca.',
+  [-1]: 'Bloco baixo e contra-ataque: menos riscos, menos posse no campo de ataque.',
+  0: 'Equilíbrio entre atacar e se defender.',
+  1: 'Mais gente no ataque e mais finalizações, deixando espaço às costas.',
+  2: 'Tudo ou nada: muitas chances criadas e sofridas, e o time cansa mais.',
+};
+
+const avgOvr = (t: MatchTeam) => t.xi.reduce((s, p) => s + p.ovr, 0) / Math.max(1, t.xi.length);
+
+/**
+ * Mentalidade da IA antes do jogo: o favorito em casa sai para o jogo; o azarão
+ * fora de casa se fecha. `edge` = diferença de força (média dos titulares) com o mando.
+ */
+export function aiMentality(team: MatchTeam, opponent: MatchTeam, home: boolean, neutral = false): Mentality {
+  const edge = avgOvr(team) - avgOvr(opponent) + (neutral ? 0 : home ? 2 : -2);
+  return edge >= 6 ? 1 : edge <= -6 ? -1 : 0;
+}
+
+/**
+ * Reação da IA ao placar no 2º tempo: perdendo, se lança ao ataque (tudo ou nada
+ * no fim); ganhando por pouco na reta final, se fecha.
+ */
+export function aiReaction(base: Mentality, goalDiff: number, minute: number): Mentality {
+  if (minute < 60) return base;
+  if (goalDiff < 0) return (minute >= 80 || goalDiff <= -2 ? 2 : Math.max(1, base)) as Mentality;
+  if (goalDiff === 1 && minute >= 80) return Math.min(-1, base) as Mentality;
+  if (goalDiff >= 2 && minute >= 75) return Math.min(0, base) as Mentality;
+  return base;
+}
 
 export interface MatchPlayer {
   id: string;
@@ -93,6 +125,8 @@ export interface MatchEvent {
   xg?: number;
   /** Marcar como lance de melhores momentos (0–1). */
   weight?: number;
+  /** Nova mentalidade (mudança de postura). */
+  mentality?: Mentality;
 }
 
 export interface MatchStats {
@@ -184,6 +218,13 @@ export function simulateMatch(input: MatchInput, changes: readonly MatchChange[]
     home: start(input.home),
     away: start(input.away),
   };
+  // A IA escolhe a postura antes do jogo e reage ao placar; o usuário decide a dele.
+  const aiSides = (['home', 'away'] as const).filter((s) => !input.manual?.includes(s));
+  const aiBase: Partial<Record<Side, Mentality>> = {};
+  for (const s of aiSides) {
+    aiBase[s] = aiMentality(input[s], input[other(s)], s === 'home', input.neutral);
+    live[s].tactics.mentality = aiBase[s]!;
+  }
   const events: MatchEvent[] = [];
   const score = { home: 0, away: 0 };
   const possessionTime = { home: 0, away: 0 };
@@ -206,8 +247,9 @@ export function simulateMatch(input: MatchInput, changes: readonly MatchChange[]
       const c = pending.shift()!;
       const L = live[c.side];
       if (c.type === 'tactics') {
+        const before = L.tactics.mentality;
         L.tactics = { ...L.tactics, ...c.tactics };
-        push({ t, type: 'tactics', side: c.side });
+        push({ t, type: 'tactics', side: c.side, ...(L.tactics.mentality !== before ? { mentality: L.tactics.mentality } : {}) });
       } else if (c.type === 'formation' && FORMATIONS[c.formation]) {
         L.formation = c.formation;
         push({ t, type: 'tactics', side: c.side, other: c.formation });
@@ -233,18 +275,28 @@ export function simulateMatch(input: MatchInput, changes: readonly MatchChange[]
     const minute = clockMinute(t, half === 1 ? Infinity : secondStart);
     applyChanges(half === 1 ? Math.min(44, minute) : minute);
     autoSubs(live, rng, minute, t, doSub, input, side);
+    for (const s of aiSides) {
+      const want = aiReaction(aiBase[s]!, score[s] - score[other(s)], half === 1 ? 0 : minute);
+      if (want !== live[s].tactics.mentality) {
+        live[s].tactics.mentality = want;
+        push({ t, type: 'tactics', side: s, mentality: want });
+      }
+    }
     const L = live[side];
     const D = live[other(side)];
     const dir = side === 'home' ? 1 : -1;
     const prog = side === 'home' ? ball.x : PITCH.w - ball.x;
     const m = L.tactics.mentality;
+    const md = D.tactics.mentality;
     const homeEdge = input.neutral ? 0 : side === 'home' ? 0.8 : -0.8;
-    const pressure = (D.tactics.pressing - 50) * 0.12 + (D.onPitch.length - L.onPitch.length) * 4;
+    // Time fechado congestiona o próprio campo: mais pressão quando a bola chega lá.
+    const pressure = (D.tactics.pressing - 50) * 0.12 + (D.onPitch.length - L.onPitch.length) * 4 + (md < 0 && prog > 55 ? -md * 2.5 : 0);
     const dt = rng.int(3, 7) * (1.25 - L.tactics.tempo / 200);
     t += dt;
     possessionTime[side] += dt;
     for (const s of ['home', 'away'] as const) {
-      for (const p of live[s].onPitch) p.energy = clamp(p.energy - dt / 60 * (0.28 + live[s].tactics.pressing / 400) * (1.2 - attrOf(p, 'fis') / 250), 20, 100);
+      const effort = 1 + Math.max(0, live[s].tactics.mentality) * 0.06; // atacar cansa mais
+      for (const p of live[s].onPitch) p.energy = clamp(p.energy - dt / 60 * (0.28 + live[s].tactics.pressing / 400) * (1.2 - attrOf(p, 'fis') / 250) * effort, 20, 100);
     }
     for (const s of ['home', 'away'] as const) {
       if (!injuryRng.chance(INJURY_PER_MINUTE * dt / 60)) continue;
@@ -280,12 +332,13 @@ export function simulateMatch(input: MatchInput, changes: readonly MatchChange[]
     const xgHere = shotXg(prog, ball.y);
     const flank = Math.abs(ball.y - PITCH.h / 2) > 20;
     const opts: [string, number][] = [
-      ['pass', 5.5 - m * 0.4 + (L.tactics.tempo < 45 ? 1 : 0)],
+      ['pass', 5.5 + m * 0.2 + (L.tactics.tempo < 45 ? 1 : 0)],
       ['through', prog > 35 && prog < 88 ? 1.3 + m * 0.35 + L.tactics.tempo / 100 : 0],
-      ['long', prog < 50 ? 0.7 + L.tactics.tempo / 120 - m * 0.1 : 0],
+      // Time fechado se livra da bola com chutão; quem ataca troca passes.
+      ['long', prog < 50 ? 0.7 + L.tactics.tempo / 120 - m * 0.6 : 0],
       ['dribble', 1.1 + attr(carrier, 'dri') / 70 + m * 0.15],
       ['cross', flank && prog > 72 ? 2.4 + m * 0.3 : 0],
-      ['shot', dist < 30 ? (0.17 + xgHere * 3.5) * (1 + m * 0.22) : 0],
+      ['shot', dist < 30 ? (0.17 + xgHere * 3.5) * (1 + m * 0.18) : 0],
     ];
     const action = weighted(opts, rng);
 
@@ -317,7 +370,8 @@ export function simulateMatch(input: MatchInput, changes: readonly MatchChange[]
         gain = rng.float(-4, 14) + m * 1.2;
         break;
       case 'through':
-        success = rng.chance(clamp(0.38 + (attr(carrier, 'pas') - attr(defender, 'def')) / 320 - pressure / 220 + homeEdge / 100, 0.15, 0.7));
+        // Bola nas costas: funciona contra quem sobe a linha para atacar.
+        success = rng.chance(clamp(0.38 + (attr(carrier, 'pas') - attr(defender, 'def')) / 320 - pressure / 220 + homeEdge / 100 + md * 0.07, 0.15, 0.7));
         gain = rng.float(14, 28);
         break;
       case 'long':
@@ -369,6 +423,12 @@ export function simulateMatch(input: MatchInput, changes: readonly MatchChange[]
     ball = { x: nx - dir * gain * 0.5, y: ny };
     side = other(side);
     carrier = defender;
+    // Contra-ataque: quem perde a bola no ataque com o time adiantado deixa a defesa exposta.
+    if (m > 0 && prog > 50 && rng.chance(0.06 * m)) {
+      ball = { x: clamp(ball.x - dir * rng.float(25, 40), 1, PITCH.w - 1), y: clamp(ball.y + rng.float(-10, 10), 2, PITCH.h - 2) };
+      push({ t: t + 2, type: 'dribble', side, player: carrier.id, weight: 0.3 });
+      t += 4;
+    }
   }
   end = Math.max(end, events[events.length - 1]!.t);
   push({ t: end, type: 'fulltime', side });
@@ -379,6 +439,9 @@ export function simulateMatch(input: MatchInput, changes: readonly MatchChange[]
     const D = live[other(side)];
     const gk = D.onPitch.find((p) => p.pos === 'GOL') ?? D.onPitch[0]!;
     const shooter = carrier;
+    // Defesa fechada bloqueia e apressa o chute; defesa exposta dá tempo e espaço.
+    // Quem ataca com mais gente chega melhor na área; quem se fecha chega sozinho.
+    if (!penalty) xg = clamp(xg * (1 + D.tactics.mentality * 0.09 + L.tactics.mentality * 0.06), 0.01, 0.5);
     const q = clamp(xg * (1 + (attr(shooter, 'fin') - 70) / 150) * (1 - (attr(gk, 'gk') - 70) / 300), 0.01, 0.9);
     const onTarget = penalty || rng.chance(clamp(0.18 + attr(shooter, 'fin') / 500 + xg * 0.5, 0.2, 0.75));
     const goalX = side === 'home' ? PITCH.w : 0;

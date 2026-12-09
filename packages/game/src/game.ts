@@ -247,7 +247,14 @@ export class Game {
   }
 
   setTactics(t: Partial<Tactics>): void {
-    (this.state as { tactics?: Tactics }).tactics = { ...this.tactics, ...t };
+    const next = { ...this.tactics, ...t };
+    const pct = (v: number) => Math.round(Math.max(0, Math.min(100, Number.isFinite(v) ? v : 50)));
+    (this.state as { tactics?: Tactics }).tactics = {
+      mentality: Math.max(-2, Math.min(2, Math.round(next.mentality) || 0)) as Tactics['mentality'],
+      pressing: pct(next.pressing),
+      line: pct(next.line),
+      tempo: pct(next.tempo),
+    };
   }
 
   /** Time pronto para o motor: o do usuário com a escalação dele; os outros com a automática. */

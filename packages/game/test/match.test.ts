@@ -3,7 +3,7 @@
  */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_SUBS, positionsAt, simulateMatch, type MatchInput } from '@sm/core';
+import { MAX_SUBS, aiMentality, aiReaction, positionsAt, simulateMatch, type MatchInput, type Mentality } from '@sm/core';
 import { loadDatabase } from '@sm/data';
 import { Game } from '../src/index.ts';
 
@@ -94,5 +94,68 @@ describe('motor de partida', () => {
     const { timeline } = h.finishUserMatch(pausedAt);
     const f = h.state.calendar.fixtures[pausedAt]!;
     assert.deepEqual([f.result!.home, f.result!.away], [timeline.score.home, timeline.score.away]);
+  });
+});
+
+describe('mentalidade', () => {
+  const teams = new Map(clubs.map((c) => [c, g.matchTeam(c)]));
+  /** Usuário (mandante, manual) com a mentalidade `m` contra a IA, em `n` jogos. */
+  const sweep = (m: Mentality, n = 300) => {
+    let gf = 0, ga = 0, sf = 0, sa = 0;
+    for (let i = 0; i < n; i++) {
+      const h = clubs[i % 20]!, a = clubs[(i * 7 + 3) % 20]!;
+      if (h === a) continue;
+      const home = { ...teams.get(h)!, tactics: { ...teams.get(h)!.tactics, mentality: m } };
+      const tl = simulateMatch({ seed: `ment${i}`, home, away: teams.get(a)!, manual: ['home'] });
+      gf += tl.score.home; ga += tl.score.away; sf += tl.stats.home.shots; sa += tl.stats.away.shots;
+    }
+    return { gf, ga, sf, sa };
+  };
+
+  test('atacar cria e sofre mais; se fechar cria e sofre menos', () => {
+    const def = sweep(-2);
+    const att = sweep(2);
+    assert.ok(att.sf > def.sf * 1.2, `chutes a favor ${JSON.stringify({ def, att })}`);
+    assert.ok(att.gf > def.gf * 1.5, `gols a favor ${JSON.stringify({ def, att })}`);
+    assert.ok(att.sa > def.sa * 1.3, `chutes contra ${JSON.stringify({ def, att })}`);
+    assert.ok(att.ga > def.ga * 1.6, `gols contra ${JSON.stringify({ def, att })}`);
+  });
+
+  test('IA antes do jogo: favorito em casa ataca, azarão fora se fecha', () => {
+    const strong = { ...teams.get(clubs[0]!)!, xi: teams.get(clubs[0]!)!.xi.map((p) => ({ ...p, ovr: 80 })) };
+    const weak = { ...strong, xi: strong.xi.map((p) => ({ ...p, ovr: 66 })) };
+    assert.equal(aiMentality(strong, weak, true), 1);
+    assert.equal(aiMentality(weak, strong, false), -1);
+    assert.equal(aiMentality(strong, strong, true), 0);
+    assert.equal(aiMentality({ ...strong, xi: strong.xi.map((p) => ({ ...p, ovr: 74 })) }, strong, false, true), -1, 'campo neutro: só a força conta');
+  });
+
+  test('IA reage ao placar no 2º tempo', () => {
+    assert.equal(aiReaction(0, -1, 30), 0, 'no 1º tempo mantém');
+    assert.equal(aiReaction(0, -1, 65), 1, 'perdendo, sobe');
+    assert.equal(aiReaction(0, -2, 65), 2, 'perdendo de muito, tudo ou nada');
+    assert.equal(aiReaction(-1, -1, 85), 2, 'perdendo no fim, tudo ou nada');
+    assert.equal(aiReaction(1, 1, 85), -1, 'ganhando por um no fim, se fecha');
+    assert.equal(aiReaction(1, 3, 78), 0, 'goleando, administra');
+    assert.equal(aiReaction(0, 0, 85), 0, 'empatando, mantém');
+  });
+
+  test('a tática do usuário vale no jogo e valores inválidos são corrigidos', () => {
+    const h = Game.create(db, { clubId: 'corinthians', manager: 'Teste', seed: 'tatica' });
+    h.setTactics({ mentality: 2, pressing: 80 });
+    assert.deepEqual(h.matchTeam('corinthians').tactics, { mentality: 2, pressing: 80, line: 50, tempo: 55 });
+    assert.equal(h.matchTeam('palmeiras').tactics.mentality, 0, 'a IA decide a dela no motor');
+    h.setTactics({ mentality: 9 as Mentality, line: 250, tempo: Number.NaN });
+    assert.deepEqual(h.tactics, { mentality: 2, pressing: 80, line: 100, tempo: 50 });
+  });
+
+  test('a mudança de postura da IA aparece na narração e o usuário não é mexido', () => {
+    let aiChanges = 0;
+    for (let i = 0; i < 60; i++) {
+      const tl = simulateMatch(input(`postura${i}`));
+      aiChanges += tl.events.filter((e) => e.type === 'tactics' && e.side === 'away').length;
+      assert.ok(!tl.events.some((e) => e.type === 'tactics' && e.side === 'home'), 'o lado do usuário só muda quando ele mandar');
+    }
+    assert.ok(aiChanges > 10, `${aiChanges} mudanças da IA em 60 jogos`);
   });
 });

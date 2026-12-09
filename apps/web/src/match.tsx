@@ -26,7 +26,7 @@ function narrate(e: MatchEvent, m: LiveMatchView): string | null {
     case 'yellow': return `🟨 Cartão amarelo para ${n(e.player)}.`;
     case 'red': return `🟥 Expulso! ${n(e.player)} deixa o ${team(e.side)} com um a menos.`;
     case 'sub': return `🔁 ${team(e.side)}: entra ${n(e.player)}, sai ${n(e.other)}.`;
-    case 'tactics': return e.other ? `📋 ${team(e.side)} muda para o ${e.other}.` : `📋 ${team(e.side)} muda a postura.`;
+    case 'tactics': return e.other ? `📋 ${team(e.side)} muda para o ${e.other}.` : e.mentality !== undefined ? `📋 ${team(e.side)} passa a jogar ${MENTALITIES[e.mentality]}.` : `📋 ${team(e.side)} muda a postura.`;
     case 'injury': return `🚑 ${n(e.player)} se machuca e não tem condições de seguir.`;
     case 'halftime': return 'Fim do primeiro tempo.';
     case 'fulltime': return 'Fim de jogo!';

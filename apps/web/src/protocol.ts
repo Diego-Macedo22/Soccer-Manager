@@ -1,5 +1,5 @@
 /** Mensagens entre a interface e o Worker que roda a carreira. */
-import type { MatchChange, MatchInput, MatchTimeline, NewsItem, Position, StandingRow } from '@sm/core';
+import type { MatchChange, MatchInput, MatchTimeline, NewsItem, Position, StandingRow, Tactics } from '@sm/core';
 
 export type Command =
   | { type: 'init' }
@@ -10,6 +10,7 @@ export type Command =
   | { type: 'swap'; a: string; b: string }
   | { type: 'formation'; key: string }
   | { type: 'auto' }
+  | { type: 'tactics'; tactics: Partial<Tactics> }
   | { type: 'buy'; id: string; offer: number }
   | { type: 'loanIn'; id: string }
   | { type: 'signFree'; id: string }
@@ -172,6 +173,7 @@ export interface View {
   squad: PlayerView[];
   lineup: { formation: string; xi: { pos: Position; x: number; y: number; playerId: string | null }[]; bench: string[]; reserves: string[] };
   formations: string[];
+  tactics: Tactics;
   competitions: CompetitionView[];
   finance: { balance: number; wages: number; totals: Record<string, number>; entries: { date: string; label: string; value: number; detail?: string }[] };
   saveSize: number;

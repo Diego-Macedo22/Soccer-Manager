@@ -4,7 +4,7 @@
  * Responde cada comando com uma `View` pronta para desenhar e grava o save no
  * IndexedDB depois de cada ação (pontos de controle, nunca a cada minuto).
  */
-import { SCOUT_LIMIT, SCOUT_REGIONS, objectivesScore, scoutHireCost, type ScoutRegion, ACADEMY_LIMIT, ACADEMY_MAX_LEVEL, FORMATIONS, academyUpgradeCost, encodeSave, sortTable, totalsByKind, type Fixture, applyToTable, emptyTable, YOUTH_INTAKE_DAYS, type MatchChange, type StandingRow } from '@sm/core';
+import { MENTALITIES, SCOUT_LIMIT, SCOUT_REGIONS, objectivesScore, scoutHireCost, type ScoutRegion, ACADEMY_LIMIT, ACADEMY_MAX_LEVEL, FORMATIONS, academyUpgradeCost, encodeSave, sortTable, totalsByKind, type Fixture, applyToTable, emptyTable, YOUTH_INTAKE_DAYS, type MatchChange, type StandingRow } from '@sm/core';
 import type { MarketResult } from '@sm/game';
 import { loadDatabase, type Database } from '@sm/data';
 import { Game } from '@sm/game';
@@ -196,6 +196,7 @@ function buildView(g: Game): View {
     }).sort((a, b) => b.ovr - a.ovr),
     lineup: { formation: s.lineup.formation, xi: s.lineup.xi.map((x) => ({ pos: x.pos, x: x.x, y: x.y, playerId: x.playerId })), bench: s.lineup.bench, reserves: s.lineup.reserves },
     formations: Object.keys(FORMATIONS),
+    tactics: g.tactics,
     competitions: comps.slice(0, 12).map((c) => ({
       id: c.id,
       name: `${c.name} ${c.seasonKey}`,
@@ -300,6 +301,10 @@ async function handle(cmd: Command): Promise<Reply> {
     case 'auto':
       g.autoPick();
       toast = 'Escalação automática aplicada.';
+      break;
+    case 'tactics':
+      g.setTactics(cmd.tactics);
+      toast = cmd.tactics.mentality !== undefined ? `Mentalidade: ${MENTALITIES[g.tactics.mentality]}.` : 'Tática atualizada.';
       break;
     case 'buy':
       toast = said(g.buy(cmd.id, cmd.offer), 'Transferência concluída.');
