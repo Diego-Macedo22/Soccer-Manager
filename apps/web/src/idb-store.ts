@@ -32,13 +32,36 @@ function run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<
 }
 
 export class IdbStore implements SaveStore {
-  async get(key: string): Promise<string | null> {
-    return (await run<string | undefined>('readonly', (s) => s.get(key) as IDBRequest<string | undefined>)) ?? null;
+  /**
+   * Sem IndexedDB (navegação privada, página embutida em sandbox), o jogo segue
+   * com o save em memória: vale enquanto a página estiver aberta.
+   */
+  private memory: Map<string, string> | null = null;
+
+  private async safe<T>(idb: () => Promise<T>, mem: (m: Map<string, string>) => T): Promise<T> {
+    if (!this.memory) {
+      try {
+        if (typeof indexedDB === 'undefined') throw new Error('sem IndexedDB');
+        return await idb();
+      } catch {
+        this.memory = new Map();
+      }
+    }
+    return mem(this.memory);
   }
-  async set(key: string, value: string): Promise<void> {
-    await run('readwrite', (s) => s.put(value, key));
+
+  /** O save só dura enquanto a página estiver aberta. */
+  get volatile(): boolean {
+    return this.memory !== null;
   }
-  async delete(key: string): Promise<void> {
-    await run('readwrite', (s) => s.delete(key));
+
+  get(key: string): Promise<string | null> {
+    return this.safe(async () => (await run<string | undefined>('readonly', (s) => s.get(key) as IDBRequest<string | undefined>)) ?? null, (m) => m.get(key) ?? null);
+  }
+  set(key: string, value: string): Promise<void> {
+    return this.safe(async () => void (await run('readwrite', (s) => s.put(value, key))), (m) => void m.set(key, value));
+  }
+  delete(key: string): Promise<void> {
+    return this.safe(async () => void (await run('readwrite', (s) => s.delete(key))), (m) => void m.delete(key));
   }
 }
